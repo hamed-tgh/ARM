@@ -4,3 +4,9 @@ arm_data.json
 __pycache__/
 *.pyc
 .venv/
+.deps/
+build/
+dist/
+*.spec
+.pytest_cache/
+audit.json

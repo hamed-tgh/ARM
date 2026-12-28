@@ -1,63 +1,33 @@
 """
-ARM - Windscribe account manager (CustomTkinter UI, Windows)
+ARM - account records with verified Windows Windscribe control
 
 Install:  pip install customtkinter
 Run:      python arm_ctk.py
 """
 
-import csv
 import json
 import os
 import subprocess
 import sys
 import threading
-import time
 from datetime import datetime
 from pathlib import Path
-from tkinter import filedialog
+from tkinter import filedialog, messagebox
+import queue
+
+from arm_core import (VERSION, CLI_NAME, APP_NAME, InstallationError, config_path,
+                      discover_installation, validate_installation, sanitize_data, save_config)
 
 import customtkinter as ctk
 
 
 
-def get_config_path() -> Path:
-    """Where arm_data.json lives.
-
-    - Running the .py file: next to the script.
-    - Running the PyInstaller .exe: next to the .exe. (__file__ would point to a
-      temporary folder that is deleted when the app closes, so nothing would persist.)
-    - If that folder is not writable (e.g. Program Files), fall back to
-      %APPDATA%\\ARM (or ~/.arm on other systems).
-    """
-    if getattr(sys, "frozen", False):
-        base = Path(sys.executable).resolve().parent
-    else:
-        base = Path(__file__).resolve().parent
-    if os.access(base, os.W_OK):
-        return base / "arm_data.json"
-    root = Path(os.environ.get("APPDATA", Path.home() / ".arm"))
-    folder = root / "ARM" if "APPDATA" in os.environ else root
-    folder.mkdir(parents=True, exist_ok=True)
-    return folder / "arm_data.json"
-
-
-CONFIG_FILE = get_config_path()
-DEFAULT_ROWS = 3  # rows shown on first launch (when nothing is saved yet)
-CLI_NAME = "windscribe-cli.exe"
-DEFAULT_CLI_FOLDER = r"C:\Program Files\Windscribe"
-
-CLEAN_COMMANDS = [
-    ["reg", "delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\NetControlPort", "/f"],
-    ["reg", "delete", r"HKCU\Software\Windscribe\Windscribe2", "/f"],
-]
-
+CONFIG_FILE = config_path()
+DEFAULT_ROWS = 3
+DEFAULT_CLI_FOLDER = ""
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 DETACHED = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-
-APP_EXE = "Windscribe.exe"          # the GUI, expected next to windscribe-cli.exe
-SERVICE_NAME = "WindscribeService"  # Windows service used by the app
-# any running process whose name contains one of these is treated as Windscribe-related
-PROCESS_KEYWORDS = ("windscribe", "wsappcontrol", "wstunnel")
+APP_EXE = APP_NAME
 
 # palette
 BG = "#0f1117"
@@ -78,7 +48,9 @@ ctk.set_default_color_theme("blue")
 class ARM(ctk.CTk):
     def __init__(self):
         super().__init__()
-        self.title("ARM")
+        self.title(f"ARM {VERSION}")
+        self.log_queue = queue.Queue()
+        self.busy = False
         self.geometry("1000x820")
         self.minsize(900, 700)
         self.configure(fg_color=BG)
@@ -95,28 +67,33 @@ class ARM(ctk.CTk):
         for acc in saved:
             self.add_row(acc, save=False)
 
-        self.refresh_cli_status()
-        self.log("Ready. Fields are saved automatically as you type.")
+        self.after(50, self.drain_logs)
+        if "--smoke-test" not in sys.argv:
+            self.after(100, self.check_installation)
+        self.log("Passwords stay in memory for this session. Usernames and emails are saved.")
 
     # ---------------------------------------------------------------- storage
     def load_data(self):
         try:
-            return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except Exception:
+            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            clean = sanitize_data(data)
+            if clean != data:
+                save_config(CONFIG_FILE, clean)
+            return clean
+        except (OSError, ValueError):
             return {}
 
     def save_data(self, *_):
-        """Runs on every change (typing, add row, remove row) -> writes to disk."""
+        """Save non-secret fields when records change."""
         payload = {
             "cli_folder": self.cli_folder.get(),
             "accounts": [
-                {"user": r["user"].get(), "password": r["password"].get(),
-                 "email": r["email"].get()}
+                {"user": r["user"].get(), "email": r["email"].get()}
                 for r in self.rows
             ],
         }
         try:
-            CONFIG_FILE.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            save_config(CONFIG_FILE, payload)
         except Exception as ex:
             self.log(f"Could not save: {ex}", "err")
 
@@ -156,10 +133,6 @@ class ARM(ctk.CTk):
                       fg_color="#12301f", hover_color="#18412a", text_color=GREEN,
                       font=ctk.CTkFont("Segoe UI", 13, "bold"),
                       command=self.open_app).grid(row=0, column=3, padx=(8, 0))
-        ctk.CTkButton(cli, text="🧹  Clean", width=110, height=40,
-                      fg_color="#3a2a12", hover_color="#4d3716", text_color=ORANGE,
-                      font=ctk.CTkFont("Segoe UI", 13, "bold"),
-                      command=self.clean).grid(row=0, column=4, padx=8)
         ctk.CTkButton(cli, text="⏻  Logout", width=110, height=40,
                       fg_color="#3a1a1f", hover_color="#4f2229", text_color=RED,
                       font=ctk.CTkFont("Segoe UI", 13, "bold"),
@@ -218,7 +191,7 @@ class ARM(ctk.CTk):
             "password": ctk.StringVar(value=acc.get("password", "")),
             "email": ctk.StringVar(value=acc.get("email", "")),
         }
-        for key in ("user", "password", "email"):
+        for key in ("user", "email"):
             row[key].trace_add("write", self.save_data)  # instant save
 
         frame = self.card(self.accounts)
@@ -275,15 +248,19 @@ class ARM(ctk.CTk):
 
     # ------------------------------------------------------------------- log
     def log(self, msg, tag="info"):
-        stamp = datetime.now().strftime("%H:%M:%S")
+        self.log_queue.put((datetime.now().strftime("%H:%M:%S"), msg, tag))
 
-        def _write():
+    def drain_logs(self):
+        for _ in range(100):
+            try:
+                stamp, msg, tag = self.log_queue.get_nowait()
+            except queue.Empty:
+                break
             self.output.configure(state="normal")
             self.output.insert("end", f"[{stamp}] {msg}\n", tag)
             self.output.see("end")
             self.output.configure(state="disabled")
-
-        self.after(0, _write)  # safe to call from worker threads
+        self.after(50, self.drain_logs)
 
     def clear_log(self):
         self.output.configure(state="normal")
@@ -292,16 +269,36 @@ class ARM(ctk.CTk):
 
     # ---------------------------------------------------------------- helpers
     def refresh_cli_status(self):
-        ok = (Path(self.cli_folder.get()) / CLI_NAME).exists()
+        try:
+            validate_installation(self.cli_folder.get())
+            ok = True
+        except InstallationError:
+            ok = False
         self.status_dot.configure(text_color=GREEN if ok else RED)
         self.path_label.configure(text_color="white" if ok else RED)
 
+    def check_installation(self):
+        if sys.platform != "win32":
+            self.log("Windscribe control is unavailable on this platform. This build supports account records only.", "err")
+            self.refresh_cli_status()
+            return
+        try:
+            folder = discover_installation(self.cli_folder.get())
+            self.cli_folder.set(str(folder))
+            self.save_data()
+            self.log("Verified Windscribe installation found.", "ok")
+        except InstallationError as ex:
+            self.log(str(ex), "err")
+            messagebox.showwarning("Windscribe required", str(ex))
+        self.refresh_cli_status()
+
     def cli_exe(self):
-        exe = Path(self.cli_folder.get()) / CLI_NAME
-        if not exe.exists():
-            self.log(f"{CLI_NAME} not found in {self.cli_folder.get()} - pick the folder first.", "err")
+        try:
+            folder = validate_installation(self.cli_folder.get())
+            return str(folder / CLI_NAME)
+        except InstallationError as ex:
+            self.log(str(ex), "err")
             return None
-        return str(exe)
 
     def run(self, args, label=None, stdin_text=None, cwd=None):
         self.log(f"> {label or ' '.join(args)}", "cmd")
@@ -309,7 +306,7 @@ class ARM(ctk.CTk):
             r = subprocess.run(args, input=stdin_text, capture_output=True, text=True,
                                timeout=60, creationflags=NO_WINDOW, cwd=cwd)
             out = (r.stdout + r.stderr).strip()
-            if out:
+            if out and stdin_text is None:
                 self.log(out, "out" if r.returncode == 0 else "err")
             return r.returncode
         except Exception as ex:
@@ -317,91 +314,50 @@ class ARM(ctk.CTk):
             return -1
 
     def in_thread(self, fn, *args):
-        threading.Thread(target=fn, args=args, daemon=True).start()
+        if self.busy:
+            self.log("Wait for the current operation to finish.")
+            return
+        self.busy = True
+        def work():
+            try:
+                fn(*args)
+            except Exception:
+                self.log("Operation failed. Check the Windscribe installation.", "err")
+            finally:
+                self.busy = False
+        threading.Thread(target=work, daemon=True).start()
 
     # ---------------------------------------------------------------- actions
     def choose_cli(self):
-        current = self.cli_folder.get()
-        folder = filedialog.askdirectory(
-            title="Select the folder containing windscribe-cli.exe",
-            initialdir=current if Path(current).exists() else None,
-        )
-        if not folder:
+        if sys.platform != "win32":
+            self.log("Windscribe control currently requires Windows.", "err")
             return
-        self.cli_folder.set(str(Path(folder)))
+        selected = filedialog.askopenfilename(
+            title="Select the official Windscribe CLI",
+            filetypes=[("Windscribe CLI", CLI_NAME)],
+        )
+        if not selected:
+            return
+        try:
+            folder = validate_installation(selected)
+        except InstallationError as ex:
+            messagebox.showerror("Invalid Windscribe file", str(ex))
+            return
+        self.cli_folder.set(str(folder))
         self.save_data()
         self.refresh_cli_status()
-        if (Path(folder) / CLI_NAME).exists():
-            self.log(f"CLI folder set: {folder}", "ok")
-        else:
-            self.log(f"{CLI_NAME} was not found in {folder}", "err")
-
-    # ------------------------------------------------- windscribe processes
-    def windscribe_processes(self):
-        """Names of running processes that look Windscribe-related."""
-        try:
-            r = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True,
-                               text=True, creationflags=NO_WINDOW, timeout=30)
-        except Exception as ex:
-            self.log(f"Could not list processes: {ex}", "err")
-            return []
-        names = set()
-        for row in csv.reader(r.stdout.splitlines()):
-            if row and any(k in row[0].lower() for k in PROCESS_KEYWORDS):
-                names.add(row[0])
-        return sorted(names)
-
-    def kill_windscribe(self):
-        """Stop the Windscribe service, then force-quit every related process."""
-        self.log("Quitting Windscribe...", "info")
-        # stop the service first so it can't respawn the other processes
-        self.run(["sc", "stop", SERVICE_NAME])
-        time.sleep(1)
-
-        names = self.windscribe_processes()
-        if not names:
-            self.log("No Windscribe processes running.", "info")
-            return
-        for name in names:
-            self.run(["taskkill", "/F", "/T", "/IM", name])
-        time.sleep(1)
-
-        left = self.windscribe_processes()
-        if left:
-            self.log("Still running: " + ", ".join(left) +
-                     "  (try running ARM as administrator)", "err")
-        else:
-            self.log("Windscribe fully closed.", "ok")
+        self.log("Verified Windscribe installation selected.", "ok")
 
     def open_app(self):
-        self.in_thread(self._open_app)
+        exe = self.cli_exe()
+        if exe:
+            self.in_thread(self._open_app, exe)
 
-    def _open_app(self):
-        exe = Path(self.cli_folder.get()) / APP_EXE
-        if not exe.exists():
-            self.log(f"{APP_EXE} not found in {self.cli_folder.get()}", "err")
-            return
-        if any(n.lower() == APP_EXE.lower() for n in self.windscribe_processes()):
-            self.log("Windscribe is already running.", "info")
-            return
-        self.run(["sc", "start", SERVICE_NAME])  # service may have been stopped by Clean
-        time.sleep(1)
-        try:
-            subprocess.Popen([str(exe)], cwd=str(exe.parent), creationflags=DETACHED,
-                             close_fds=True)
-            self.log("Windscribe started.", "ok")
-        except Exception as ex:
-            self.log(f"Could not start Windscribe: {ex}", "err")
-
-    def clean(self):
-        self.in_thread(self._clean)
-
-    def _clean(self):
-        self.kill_windscribe()
-        self.run(CLEAN_COMMANDS[0])
-        time.sleep(2)
-        self.run(CLEAN_COMMANDS[1])
-        self.log("Clean finished.", "ok")
+    def _open_app(self, cli):
+        folder = validate_installation(cli)
+        subprocess.Popen([str(folder / APP_EXE)], cwd=str(folder), creationflags=DETACHED,
+                         close_fds=True)
+        self.log("Windscribe started.", "ok")
 
     def logout(self):
         exe = self.cli_exe()
@@ -409,6 +365,7 @@ class ARM(ctk.CTk):
             self.in_thread(self._logout, exe)
 
     def _logout(self, exe):
+        validate_installation(exe)
         code = self.run([exe, "logout"], cwd=str(Path(exe).parent))
         self.log("Logged out." if code == 0 else "Logout failed.", "ok" if code == 0 else "err")
 
@@ -418,6 +375,9 @@ class ARM(ctk.CTk):
             return
         n = self.rows.index(row) + 1
         user, pw = row["user"].get(), row["password"].get()
+        if any(c in user + pw for c in "\r\n\x00"):
+            self.log("Credentials cannot contain line breaks or null characters.", "err")
+            return
         if not user or not pw:
             self.log(f"Account {n}: fill in user and password first.", "err")
             return
@@ -425,12 +385,10 @@ class ARM(ctk.CTk):
 
     def _login(self, n, exe, user, pw):
         cwd = str(Path(exe).parent)
-        # Attempt 1: windscribe-cli login <user> <password>
-        code = self.run([exe, "login", user, pw], label=f"{exe} login {user} ***", cwd=cwd)
-        if code != 0:
-            # Attempt 2: feed the interactive prompts
-            self.log("Retrying with interactive prompts...")
-            code = self.run([exe, "login"], stdin_text=f"{user}\n{pw}\n", cwd=cwd)
+        # Never put passwords in process arguments or display CLI output from login.
+        validate_installation(exe)
+        code = self.run([exe, "login"], label="Windscribe login (credentials hidden)",
+                        stdin_text=f"{user}\n{pw}\n", cwd=cwd)
         if code == 0:
             self.log(f"Account {n}: login OK.", "ok")
         else:
@@ -438,4 +396,22 @@ class ARM(ctk.CTk):
 
 
 if __name__ == "__main__":
+    if "--check-windscribe" in sys.argv:
+        try:
+            discover_installation()
+        except InstallationError:
+            sys.exit(1)
+        sys.exit(0)
+    if "--version" in sys.argv:
+        print(VERSION)
+        sys.exit(0)
+    if "--smoke-test" in sys.argv:
+        import tempfile
+        with tempfile.TemporaryDirectory() as temporary:
+            CONFIG_FILE = Path(temporary) / "arm_data.json"
+            root = ARM()
+            root.withdraw()
+            root.update()
+            root.destroy()
+        sys.exit(0)
     ARM().mainloop()
