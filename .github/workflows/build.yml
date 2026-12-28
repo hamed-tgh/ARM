@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, ubuntu-22.04, macos-14]
+        os: [windows-2022, ubuntu-22.04, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -72,7 +72,7 @@ jobs:
             args: --onefile
             shell: bash
             output: dist/ARM-ubuntu-x86_64.tar.gz
-          - os: macos-14
+          - os: macos-15
             name: ARM-macos-arm64
             args: --windowed
             shell: bash

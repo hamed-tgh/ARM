@@ -50,6 +50,6 @@ GitHub Actions runs tests on Windows, Ubuntu, and macOS, audits runtime and buil
 
 `VERSION` and `arm_core.VERSION` must match. A release tag must be exactly `v` plus that version. Push a new version tag to build a draft GitHub Release containing all platform packages and SHA-256 checksums. Review the draft before publishing. Release files are not code-signed or notarized by this project.
 
-Third-party Actions are pinned to commit SHAs. Workflow tokens are read-only except in the release job. Dependabot checks dependency and Action updates weekly. The initial release version for these safety changes is `1.1.0`.
+Third-party Actions are pinned to commit SHAs. Workflow tokens are read-only except in the release job. Dependabot checks dependency and Action updates weekly. The initial release version for these safety changes is `1.1.1`.
 
 See [SECURITY_REVIEW.md](SECURITY_REVIEW.md) for findings and verification limits.

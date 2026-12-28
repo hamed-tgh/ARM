@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 CLI_NAME = "windscribe-cli.exe"
 APP_NAME = "Windscribe.exe"
 
