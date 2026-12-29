@@ -24,6 +24,8 @@ Local Windows checks: 14 regression tests, Python compilation, GUI initializatio
 
 GitHub Actions is responsible for native Windows, Ubuntu, and macOS tests/builds. Its results must be checked before trusting downloadable artifacts. Release creation is draft-only and includes checksums.
 
+The [v1.1.1 release workflow](https://github.com/hamed-tgh/ARM/actions/runs/52343062476) completed successfully: all 14 tests passed on each platform, the dependency audit passed, all three native builds and packaged GUI smoke tests passed, and the Windows installer rejected the runner without Windscribe. The draft release contains the Windows portable executable and installer, Ubuntu archive, macOS archive, and SHA-256 checksums.
+
 ## Limits
 
 A real signed Windscribe installation is not available on the review host. Successful detection of a genuine install, real account login/logout, 2FA/CAPTCHA, custom installer locations, and end-to-end VPN behavior have not been tested. Authentic Windscribe publisher names are restricted to `Windscribe Limited` and `Windscribe Inc.`; unexpected legitimate publisher changes fail closed. Local malware could replace files after verification or read session memory. The app does not promise protection against an already compromised host.

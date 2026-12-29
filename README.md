@@ -4,6 +4,14 @@ Account Record Manager, based on [rasool-mrr/ARM](https://github.com/rasool-mrr/
 
 This version removes the registry reset and process termination features. It runs without administrator rights. Passwords are kept only for the current session, sent to the official CLI on standard input, and excluded from saved files and login output.
 
+## Security review and test results
+
+Before sharing this version, I reviewed the original source for security issues, fixed the issues documented in the [security review](SECURITY_REVIEW.md), and ran the automated safety checks. All 14 regression tests passed on Windows, Ubuntu, and macOS. The dependency audit reported no known vulnerabilities in the checked runtime and build dependencies. Native builds and packaged GUI smoke tests passed on all three platforms, and the Windows installer correctly rejected a machine without Windscribe.
+
+The completed checks support using this revised approach within the documented scope: passwords stay out of saved files and process arguments, and Windows Windscribe operations require publisher signature verification. See the [successful v1.1.1 test and build run](https://github.com/hamed-tgh/ARM/actions/runs/52343062476) for the recorded results.
+
+This is not a claim that every possible security issue has been tested or that the app is guaranteed safe. A genuine Windscribe installation and real login/logout were not available for end-to-end testing. Read the [remaining limits](SECURITY_REVIEW.md#limits) before using the app. These results apply to the reviewed revision, not to the original upstream binaries or every future update.
+
 ## Platforms
 
 | Build | Behavior |
